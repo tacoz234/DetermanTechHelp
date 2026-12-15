@@ -201,12 +201,31 @@ const escapeHtml = (value) =>
 const isAdminTokenConfigured = () =>
     typeof process.env.ADMIN_TOKEN === 'string' && process.env.ADMIN_TOKEN.length >= 16;
 
-const isValidAdminToken = (provided) => {
-    if (!isAdminTokenConfigured() || typeof provided !== 'string') return false;
-    const expectedBuf = Buffer.from(process.env.ADMIN_TOKEN, 'utf8');
-    const providedBuf = Buffer.from(provided, 'utf8');
+// Admin links never carry ADMIN_TOKEN itself. Each link is an HMAC over
+// (action, eventId, expiry) keyed by ADMIN_TOKEN, so a leaked link only works
+// for that one action on that one event, and only until it expires.
+const ADMIN_LINK_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+const signAdminAction = (action, eventId, exp) =>
+    crypto
+        .createHmac('sha256', process.env.ADMIN_TOKEN)
+        .update(`${action}:${eventId}:${exp}`)
+        .digest('base64url');
+
+const isValidAdminSignature = (action, eventId, exp, sig) => {
+    if (!isAdminTokenConfigured()) return false;
+    if (typeof sig !== 'string' || typeof exp !== 'string' || !/^\d{10,16}$/.test(exp)) return false;
+    if (Number(exp) < Date.now()) return false;
+    const expectedBuf = Buffer.from(signAdminAction(action, eventId, exp), 'utf8');
+    const providedBuf = Buffer.from(sig, 'utf8');
     if (expectedBuf.length !== providedBuf.length) return false;
     return crypto.timingSafeEqual(expectedBuf, providedBuf);
+};
+
+const buildAdminLink = (action, eventId) => {
+    const exp = String(Date.now() + ADMIN_LINK_TTL_MS);
+    const params = new URLSearchParams({ id: eventId, exp, sig: signAdminAction(action, eventId, exp) });
+    return `https://determantechhelp.com/${action}-appointment?${params.toString()}`;
 };
 
 const isValidEventId = (value) =>
@@ -350,18 +369,16 @@ app.post('/add-event', bookingLimiter, async (req, res) => {
             text: `Hi ${name},\n\nI've received your appointment request for ${formattedDate} (Eastern Time).\n\nPlease note: This is an appointment request, NOT a confirmed booking yet. I will review my schedule and send you a final confirmation shortly.\n\nIf you need immediate assistance or have questions, reply directly to this email or call/text (571) 279-8040.\n\nBest,\nCole Determan\nDeterman Tech Help\nhttps://determantechhelp.com`
         };
 
-        // 2. Send "Action Required" notification email to Cole (Owner)
-        let actionLinks = '';
+        // 2. Owner notification. Reply-To is the customer so Cole can answer
+        //    directly, so this email must never contain admin links (a reply
+        //    would quote them back to the customer).
+        let calendarNote;
         if (eventId && isAdminTokenConfigured()) {
-            const encodedId = encodeURIComponent(eventId);
-            const encodedToken = encodeURIComponent(process.env.ADMIN_TOKEN);
-            const confirmLink = `https://determantechhelp.com/confirm-appointment?id=${encodedId}&token=${encodedToken}`;
-            const denyLink = `https://determantechhelp.com/deny-appointment?id=${encodedId}&token=${encodedToken}`;
-            actionLinks = `\n\nREVIEW & CONFIRM: ${confirmLink}\n\nREVIEW & DENY: ${denyLink}`;
+            calendarNote = '\n\nConfirm or deny links were sent in a separate "ACTION" email. Do not forward that one.';
         } else if (eventId) {
-            actionLinks = `\n\nCalendar Note: 1-click admin links disabled because ADMIN_TOKEN is not configured (must be >= 16 characters). Manage directly in Google Calendar.`;
+            calendarNote = '\n\nCalendar Note: 1-click admin links are disabled because ADMIN_TOKEN is not configured (must be >= 16 characters). Manage this request directly in Google Calendar.';
         } else {
-            actionLinks = `\n\nCalendar Note: Google Calendar sync was skipped (refresh token expired/disabled). Reply directly to this email to contact ${name}, or add manually to your calendar.`;
+            calendarNote = `\n\nCalendar Note: Google Calendar sync was skipped (refresh token expired/disabled). Reply directly to this email to contact ${name}, or add manually to your calendar.`;
         }
 
         const ownerMailOptions = {
@@ -369,13 +386,31 @@ app.post('/add-event', bookingLimiter, async (req, res) => {
             to: senderEmail,
             replyTo: email,
             subject: `NEW APPOINTMENT REQUEST: ${name} (${formattedDate})`,
-            text: `New appointment request received from website:\n\nName: ${name}\nEmail: ${email}\nRequested Time: ${formattedDate}\nLocation: ${location}\nService/Problem: ${problem}${actionLinks}`
+            text: `New appointment request received from website:\n\nName: ${name}\nEmail: ${email}\nRequested Time: ${formattedDate}\nLocation: ${location}\nService/Problem: ${problem}${calendarNote}`
         };
 
-        const emailResults = await Promise.allSettled([
+        const mailJobs = [
             transporter.sendMail(customerMailOptions),
             transporter.sendMail(ownerMailOptions)
-        ]);
+        ];
+
+        // 3. Separate admin-only email with signed, expiring, event-specific links.
+        //    No customer Reply-To, so replying cannot leak the links.
+        if (eventId && isAdminTokenConfigured()) {
+            mailJobs.push(
+                transporter.sendMail({
+                    from: `"Determan Tech Help Notifications" <${senderEmail}>`,
+                    to: senderEmail,
+                    subject: `ACTION: Confirm or deny ${name} (${formattedDate})`,
+                    text: `Private admin links for this request only. Do not forward or reply to the customer with this email. Links expire in 14 days.\n\nREVIEW & CONFIRM: ${buildAdminLink('confirm', eventId)}\n\nREVIEW & DENY: ${buildAdminLink('deny', eventId)}`
+                })
+            );
+        }
+
+        const emailResults = await Promise.allSettled(mailJobs);
+        if (emailResults[2] && emailResults[2].status === 'rejected') {
+            console.error('Failed to send owner action email:', emailResults[2].reason?.message || emailResults[2].reason);
+        }
 
         if (emailResults[0].status === 'fulfilled') {
             console.log('Customer notification email sent successfully.');
@@ -391,7 +426,6 @@ app.post('/add-event', bookingLimiter, async (req, res) => {
 
         res.json({
             message: 'Request submitted! Please check your email for updates.',
-            eventId: eventId || null,
             calendarSynced
         });
     } catch (error) {
@@ -401,7 +435,7 @@ app.post('/add-event', bookingLimiter, async (req, res) => {
 });
 
 // Helper to verify admin request and load a pending appointment
-async function loadPendingAppointment(req, res) {
+async function loadPendingAppointment(req, res, action) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
 
@@ -412,22 +446,24 @@ async function loadPendingAppointment(req, res) {
 
     const source = req.method === 'POST' ? req.body : req.query;
     const id = source?.id;
-    const token = source?.token;
-
-    if (!isValidAdminToken(token)) {
-        res.status(403).send(renderAdminPage('Unauthorized', '<p>Invalid or missing authorization token.</p>'));
-        return null;
-    }
+    const exp = source?.exp;
+    const sig = source?.sig;
 
     if (!isValidEventId(id)) {
         res.status(400).send(renderAdminPage('Invalid Request', '<p>Invalid appointment identifier.</p>'));
         return null;
     }
 
+    if (!isValidAdminSignature(action, id, exp, sig)) {
+        res.status(403).send(renderAdminPage('Unauthorized', '<p>This link is invalid or has expired. Manage the request in Google Calendar instead.</p>'));
+        return null;
+    }
+
     if (STUB_MODE) {
         return {
             id,
-            token,
+            exp,
+            sig,
             name: 'Test Customer',
             customerEmail: 'customer@example.com',
             startDateTime: new Date().toISOString()
@@ -447,13 +483,13 @@ async function loadPendingAppointment(req, res) {
     const name = summary.slice(PENDING_SUMMARY_PREFIX.length);
     const startDateTime = event.data?.start?.dateTime || event.data?.start?.date || '';
 
-    return { id, token, name, customerEmail, startDateTime };
+    return { id, exp, sig, name, customerEmail, startDateTime };
 }
 
 // Route to Confirm an Appointment (GET shows confirmation button; POST mutates state)
 app.get('/confirm-appointment', adminLimiter, async (req, res) => {
     try {
-        const appt = await loadPendingAppointment(req, res);
+        const appt = await loadPendingAppointment(req, res, 'confirm');
         if (!appt) return;
 
         const formattedTime = appt.startDateTime
@@ -466,7 +502,8 @@ app.get('/confirm-appointment', adminLimiter, async (req, res) => {
                 `<p>Confirm appointment for <strong>${escapeHtml(appt.name)}</strong> on <strong>${escapeHtml(formattedTime)}</strong>?</p>
                  <form method="POST" action="/confirm-appointment">
                    <input type="hidden" name="id" value="${escapeHtml(appt.id)}"/>
-                   <input type="hidden" name="token" value="${escapeHtml(appt.token)}"/>
+                   <input type="hidden" name="exp" value="${escapeHtml(appt.exp)}"/>
+                   <input type="hidden" name="sig" value="${escapeHtml(appt.sig)}"/>
                    <button type="submit">Confirm Appointment &amp; Email Customer</button>
                  </form>`
             )
@@ -479,7 +516,7 @@ app.get('/confirm-appointment', adminLimiter, async (req, res) => {
 
 app.post('/confirm-appointment', adminLimiter, async (req, res) => {
     try {
-        const appt = await loadPendingAppointment(req, res);
+        const appt = await loadPendingAppointment(req, res, 'confirm');
         if (!appt) return;
 
         if (!STUB_MODE) {
@@ -505,12 +542,20 @@ app.post('/confirm-appointment', adminLimiter, async (req, res) => {
                 subject: 'Confirmed: Your Appointment with Determan Tech Help',
                 text: `Hi ${appt.name},\n\nGreat news! Your appointment has been CONFIRMED for ${formattedTime}.\n\nSee you then!\n\nCole Determan\n(571) 279-8040`
             };
-            await transporter.sendMail(mailOptions);
+            try {
+                await transporter.sendMail(mailOptions);
+            } catch (mailErr) {
+                console.error('Confirm email failed (calendar already updated):', mailErr.message || mailErr);
+                appt.mailFailed = true;
+            }
         }
 
-        const emailNote = appt.customerEmail
-            ? `Confirmation email sent to ${escapeHtml(appt.customerEmail)}.`
-            : 'Calendar updated (no valid customer email found on event).';
+        // The calendar change has already happened; report email outcome separately.
+        const emailNote = !appt.customerEmail
+            ? 'Calendar updated (no valid customer email found on event).'
+            : appt.mailFailed
+                ? `Calendar updated, but the confirmation email to ${escapeHtml(appt.customerEmail)} failed. Please contact them directly.`
+                : `Confirmation email sent to ${escapeHtml(appt.customerEmail)}.`;
 
         res.send(renderAdminPage('Appointment Confirmed!', `<p>${emailNote}</p>`));
     } catch (error) {
@@ -522,7 +567,7 @@ app.post('/confirm-appointment', adminLimiter, async (req, res) => {
 // Route to Deny an Appointment (GET shows confirmation button; POST mutates state)
 app.get('/deny-appointment', adminLimiter, async (req, res) => {
     try {
-        const appt = await loadPendingAppointment(req, res);
+        const appt = await loadPendingAppointment(req, res, 'deny');
         if (!appt) return;
 
         const formattedTime = appt.startDateTime
@@ -535,7 +580,8 @@ app.get('/deny-appointment', adminLimiter, async (req, res) => {
                 `<p>Deny and remove pending appointment for <strong>${escapeHtml(appt.name)}</strong> on <strong>${escapeHtml(formattedTime)}</strong>?</p>
                  <form method="POST" action="/deny-appointment">
                    <input type="hidden" name="id" value="${escapeHtml(appt.id)}"/>
-                   <input type="hidden" name="token" value="${escapeHtml(appt.token)}"/>
+                   <input type="hidden" name="exp" value="${escapeHtml(appt.exp)}"/>
+                   <input type="hidden" name="sig" value="${escapeHtml(appt.sig)}"/>
                    <button type="submit" class="danger">Deny Appointment &amp; Notify Customer</button>
                  </form>`
             )
@@ -548,7 +594,7 @@ app.get('/deny-appointment', adminLimiter, async (req, res) => {
 
 app.post('/deny-appointment', adminLimiter, async (req, res) => {
     try {
-        const appt = await loadPendingAppointment(req, res);
+        const appt = await loadPendingAppointment(req, res, 'deny');
         if (!appt) return;
 
         if (!STUB_MODE) {
@@ -563,10 +609,20 @@ app.post('/deny-appointment', adminLimiter, async (req, res) => {
                 subject: 'Update regarding your appointment request',
                 text: `Hi ${appt.name},\n\nI'm sorry, but I won't be able to make the requested time for your tech support appointment. Please feel free to book another time on the website or reply to this email to find a different slot.\n\nBest,\nCole Determan`
             };
-            await transporter.sendMail(mailOptions);
+            try {
+                await transporter.sendMail(mailOptions);
+            } catch (mailErr) {
+                console.error('Deny email failed (event already removed):', mailErr.message || mailErr);
+                appt.mailFailed = true;
+            }
         }
 
-        res.send(renderAdminPage('Appointment Denied', '<p>The event has been removed and the customer notified.</p>'));
+        const denyNote = !appt.customerEmail
+            ? 'The event has been removed (no valid customer email found on event).'
+            : appt.mailFailed
+                ? `The event has been removed, but the email to ${escapeHtml(appt.customerEmail)} failed. Please contact them directly.`
+                : 'The event has been removed and the customer notified.';
+        res.send(renderAdminPage('Appointment Denied', `<p>${denyNote}</p>`));
     } catch (error) {
         console.error('Deny error:', error);
         res.status(500).send(renderAdminPage('Error', '<p>Error denying appointment.</p>'));
