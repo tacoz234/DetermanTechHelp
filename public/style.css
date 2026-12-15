@@ -1,3 +1,9 @@
+/* Respect the hidden attribute even on elements with their own display rule
+   (e.g. the booking page loading overlay). */
+[hidden] {
+  display: none !important;
+}
+
 /* Determan Tech Help — Clean, High-Contrast, Accessible Stylesheet
  * Palette:
  *   Page background:  #F7F9FC
@@ -271,7 +277,7 @@ main {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem 1.25rem;
-  padding: 0.5rem 0;
+  padding-block: 0.5rem;
 }
 
 .top-bar__item {
@@ -292,7 +298,7 @@ main {
   justify-content: space-between;
   gap: 1rem;
   min-height: 76px;
-  padding: 0.65rem 0;
+  padding-block: 0.65rem;
 }
 
 .brand {
@@ -301,7 +307,8 @@ main {
   gap: 0.75rem;
   text-decoration: none;
   color: var(--text-primary);
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
 }
 
 .brand:hover {
@@ -369,11 +376,9 @@ main {
   gap: 0.65rem;
 }
 
-.header-phone {
-  display: none;
-}
-
-.header-book {
+/* Scoped to .header-actions so the later .btn display rule cannot override it */
+.header-actions .header-phone,
+.header-actions .header-book {
   display: none;
 }
 
@@ -1448,9 +1453,21 @@ main {
   text-align: center;
 }
 
+/* Very narrow phones (iPhone SE, small Androids) */
+@media (max-width: 399px) {
+  .brand__name {
+    font-size: 1.1rem;
+  }
+
+  .brand__logo {
+    width: 38px;
+    height: 38px;
+  }
+}
+
 /* Responsive Breakpoints (Mobile-First) */
 @media (min-width: 640px) {
-  .header-phone {
+  .header-actions .header-phone {
     display: inline-flex;
   }
 
@@ -1490,7 +1507,7 @@ main {
     grid-template-columns: repeat(2, 1fr);
   }
 
-  .header-book {
+  .header-actions .header-book {
     display: inline-flex;
   }
 
@@ -1500,15 +1517,6 @@ main {
 }
 
 @media (min-width: 1024px) {
-  .desktop-nav {
-    display: flex;
-  }
-
-  .menu-toggle,
-  .mobile-menu {
-    display: none !important;
-  }
-
   .hero__grid {
     grid-template-columns: 1.45fr 1fr;
     gap: 3rem;
@@ -1550,6 +1558,24 @@ main {
   .footer-grid {
     grid-template-columns: 1.5fr 1fr 1fr 1fr;
   }
+}
+
+/* Full desktop nav only when the whole header fits on one line;
+   narrower screens keep the menu button. */
+@media (min-width: 1360px) {
+  .desktop-nav {
+    display: flex;
+  }
+
+  .menu-toggle,
+  .mobile-menu {
+    display: none !important;
+  }
+}
+
+.desktop-nav a,
+.header-actions .btn {
+  white-space: nowrap;
 }
 
 /* Reduced Motion Support */
