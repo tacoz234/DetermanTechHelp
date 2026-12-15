@@ -977,7 +977,7 @@ main {
   display: grid;
   grid-template-columns: 1fr;
   gap: 2rem;
-  align-items: center;
+  align-items: start;
 }
 
 .venmo-card {
@@ -1660,4 +1660,9 @@ main {
   .brand__name {
     white-space: normal;
   }
+}
+
+/* Keep in-page jumps (booking form, #about, #faq) clear of the sticky header */
+html {
+  scroll-padding-top: 6rem;
 }
