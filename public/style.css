@@ -316,6 +316,7 @@ main {
 }
 
 .brand__logo {
+  flex-shrink: 0;
   width: 44px;
   height: 44px;
   border-radius: var(--radius-sm);
@@ -1562,9 +1563,19 @@ main {
 
 /* Full desktop nav only when the whole header fits on one line;
    narrower screens keep the menu button. */
-@media (min-width: 1360px) {
+@media (min-width: 1280px) {
   .desktop-nav {
     display: flex;
+  }
+
+  /* "Book Appointment" is already in the nav, so drop the duplicate
+     header button to keep the header inside the 1180px container. */
+  .header-actions .header-book {
+    display: none;
+  }
+
+  .brand {
+    flex-shrink: 0;
   }
 
   .menu-toggle,

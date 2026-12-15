@@ -63,7 +63,7 @@ app.use((req, res, next) => {
 // Rate limiters
 const generalLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 min window
-    max: 100, // 100 requests per IP per 15 min for general browsing/assets
+    max: 100, // 100 API requests per IP per 15 min (static files are not counted)
     standardHeaders: true,
     legacyHeaders: false
 });
