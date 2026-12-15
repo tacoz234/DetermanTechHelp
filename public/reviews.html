@@ -15,12 +15,6 @@
   <a class="skip-link" href="#main-content">Skip to main content</a>
 
   <header id="navbar" class="site-header">
-    <div class="top-bar">
-      <div class="container top-bar__inner">
-        <span class="top-bar__item">Rated 5.0 ★ by Lake Barcroft &amp; Northern Virginia Neighbors</span>
-        <span class="top-bar__item">Call or Text <a href="tel:5712798040">(571) 279-8040</a></span>
-      </div>
-    </div>
 
     <div class="container nav-bar">
       <a href="index.html" class="brand">
@@ -40,8 +34,7 @@
       </nav>
 
       <div class="header-actions">
-        <a href="tel:5712798040" class="btn btn--call btn--sm header-phone">Call (571) 279-8040</a>
-        <a href="appointments.html" class="btn btn--primary btn--sm header-book">Book a Visit</a>
+        <a href="tel:5712798040" class="btn btn--call btn--sm header-phone" aria-label="Call or text (571) 279-8040"><span class="header-phone__short">Call</span><span class="header-phone__long">Call (571) 279-8040</span></a>
         <button id="menu-toggle" type="button" class="menu-toggle" aria-expanded="false" aria-controls="mobile-menu" aria-label="Open navigation menu">
           Menu
         </button>
@@ -61,7 +54,6 @@
         </nav>
         <div class="mobile-menu__ctas">
           <a href="tel:5712798040" class="btn btn--call btn--block">Call or Text (571) 279-8040</a>
-          <a href="appointments.html" class="btn btn--primary btn--block">Book an Appointment</a>
         </div>
       </div>
     </div>
@@ -71,7 +63,6 @@
     <section class="hero" aria-labelledby="reviews-heading">
       <div class="container hero__grid">
         <div class="hero__copy">
-          <span class="eyebrow">Community Trust</span>
           <h1 id="reviews-heading">Neighbor Reviews &amp; Feedback</h1>
           <p class="lead">
             Read real feedback from neighbors across Lake Barcroft, Falls Church, and Northern Virginia who have trusted Cole Determan with their computers, Wi-Fi, and home devices.
@@ -80,25 +71,8 @@
             <a href="#leave-review" class="btn btn--primary">Leave a Review</a>
             <a href="appointments.html" class="btn btn--secondary">Book an Appointment</a>
           </div>
+          <p class="hero__facts"><span aria-hidden="true">★★★★★</span> 5.0 average from local neighbors</p>
         </div>
-
-        <aside class="card card--highlight" aria-label="Customer rating summary">
-          <h2 class="card-title">Customer Rating</h2>
-          <ul class="summary-list">
-            <li>
-              <span class="summary-list__label">Overall Rating</span>
-              <span class="summary-list__value summary-list__value--accent">5.0 ★</span>
-            </li>
-            <li>
-              <span class="summary-list__label">Reviewers</span>
-              <span class="summary-list__value">Local Neighbors</span>
-            </li>
-            <li>
-              <span class="summary-list__label">Recommendation</span>
-              <span class="summary-list__value">100% Positive</span>
-            </li>
-          </ul>
-        </aside>
       </div>
     </section>
 
@@ -106,7 +80,6 @@
     <section class="section" aria-labelledby="spotlight-heading">
       <div class="container">
         <div class="section-header">
-          <span class="eyebrow">Featured Neighbors</span>
           <h2 id="spotlight-heading">Neighborhood Spotlight</h2>
         </div>
 
@@ -173,12 +146,8 @@
     <!-- All Reviews List -->
     <section class="section section--tinted" aria-labelledby="all-reviews-heading">
       <div class="container container--narrow">
-        <div class="section-header section-header--split">
-          <div>
-            <span class="eyebrow">All Testimonials</span>
-            <h2 id="all-reviews-heading">All Neighborhood Feedback</h2>
-          </div>
-          <a href="#leave-review" class="btn btn--secondary btn--sm">Write a Review</a>
+        <div class="section-header">
+          <h2 id="all-reviews-heading">All Neighborhood Feedback</h2>
         </div>
 
         <div id="reviews-container" class="stack-md" aria-live="polite">
@@ -192,7 +161,6 @@
       <div class="container container--narrow">
         <div class="card">
           <div class="section-header section-header--center">
-            <span class="eyebrow">Share Your Experience</span>
             <h2 id="leave-review-heading">Leave a Review</h2>
             <p class="mt-sm">Have we worked together recently? Your feedback helps fellow neighbors know what to expect.</p>
           </div>
@@ -223,7 +191,6 @@
         <div class="stack-sm">
           <strong class="footer-brand">Determan Tech Help</strong>
           <p>Friendly, patient in-home tech support for Lake Barcroft and Northern Virginia neighbors.</p>
-          <p><strong>Cole Determan</strong> — M.S. Candidate, Virginia Tech · B.S., James Madison University (Computer Science)</p>
         </div>
 
         <div>
@@ -237,19 +204,6 @@
         </div>
 
         <div>
-          <h2 class="footer-heading">Pages</h2>
-          <ul class="footer-list">
-            <li><a href="index.html">Home</a></li>
-            <li><a href="services.html">Services &amp; Pricing</a></li>
-            <li><a href="index.html#about">About Cole</a></li>
-            <li><a href="reviews.html">Customer Reviews</a></li>
-            <li><a href="index.html#faq">FAQ</a></li>
-            <li><a href="appointments.html">Book Appointment</a></li>
-            <li><a href="contact.html">Contact</a></li>
-          </ul>
-        </div>
-
-        <div>
           <h2 class="footer-heading">Service Area &amp; Payment</h2>
           <p>Lake Barcroft, Falls Church, Fairfax County, Arlington, Alexandria, Annandale, McLean, Bailey's Crossroads &amp; Seven Corners.</p>
           <p class="mt-md">Accepted: Cash, Personal Check, Apple Pay, Zelle &amp; Venmo (<a href="https://venmo.com/Cole-Determan" target="_blank" rel="noopener noreferrer">@Cole-Determan</a>).</p>
@@ -258,7 +212,6 @@
 
       <div class="footer-bottom">
         <p>© 2026 Determan Tech Help. All rights reserved.</p>
-        <p><a href="appointments.html">Book an Appointment</a> · <a href="contact.html">Contact Cole</a></p>
       </div>
     </div>
   </footer>

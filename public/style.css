@@ -378,8 +378,11 @@ main {
 }
 
 /* Scoped to .header-actions so the later .btn display rule cannot override it */
-.header-actions .header-phone,
 .header-actions .header-book {
+  display: none;
+}
+
+.header-phone__long {
   display: none;
 }
 
@@ -594,10 +597,9 @@ main {
 /* Cards & Grids */
 .card {
   background: var(--bg-surface);
-  border: 1.5px solid var(--border);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   padding: 1.75rem;
-  box-shadow: var(--shadow-sm);
 }
 
 .card--highlight {
@@ -954,8 +956,16 @@ main {
 .faq-list {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
   max-width: 860px;
+}
+
+.faq-item {
+  padding: 1.5rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.faq-item:last-child {
+  border-bottom: 1px solid var(--border);
 }
 
 .faq-item h3 {
@@ -1468,8 +1478,12 @@ main {
 
 /* Responsive Breakpoints (Mobile-First) */
 @media (min-width: 640px) {
-  .header-actions .header-phone {
-    display: inline-flex;
+  .header-phone__short {
+    display: none;
+  }
+
+  .header-phone__long {
+    display: inline;
   }
 
   .grid--2,
@@ -1518,9 +1532,8 @@ main {
 }
 
 @media (min-width: 1024px) {
-  .hero__grid {
-    grid-template-columns: 1.45fr 1fr;
-    gap: 3rem;
+  .hero__copy {
+    max-width: 48rem;
   }
 
   .grid--3 {
@@ -1557,7 +1570,7 @@ main {
   }
 
   .footer-grid {
-    grid-template-columns: 1.5fr 1fr 1fr 1fr;
+    grid-template-columns: 1.4fr 1fr 1fr;
   }
 }
 
@@ -1601,5 +1614,50 @@ main {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* Simplified layout helpers */
+.hero__facts {
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.section-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 1.75rem;
+  margin-top: 2rem;
+}
+
+.text-link {
+  font-weight: 700;
+  color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.plain-list {
+  list-style: none;
+}
+
+.plain-list li {
+  padding: 1rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.plain-list li:last-child {
+  border-bottom: 1px solid var(--border);
+}
+
+/* Narrow phones: let the business name wrap so Call and Menu fit */
+@media (max-width: 479px) {
+  .brand__sub {
+    display: none;
+  }
+
+  .brand__name {
+    white-space: normal;
   }
 }
