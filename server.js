@@ -31,7 +31,7 @@ app.use(
                     "'unsafe-inline'",
                     "https://fonts.googleapis.com"
                 ],
-                fontSrc: ["'self'", "https://fonts.gstatic.com"],
+                fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
                 imgSrc: ["'self'", "data:"],
                 connectSrc: ["'self'", "https://photon.komoot.io"],
                 objectSrc: ["'none'"],
@@ -68,13 +68,18 @@ const generalLimiter = rateLimit({
     legacyHeaders: false
 });
 
-const formLimiter = rateLimit({
+// Strict per-endpoint limits on email/booking/review POSTs. Each route gets its own
+// counter so a customer retrying one form is not locked out of the others.
+const makeFormLimiter = (max) => rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 5, // Strict limit on email/booking/review POST endpoints
+    max,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many submissions from this address. Please wait 15 minutes or call (571) 279-8040.' }
 });
+const bookingLimiter = makeFormLimiter(5);
+const contactLimiter = makeFormLimiter(5);
+const reviewLimiter = makeFormLimiter(3);
 
 const busyTimesLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -91,9 +96,8 @@ const adminLimiter = rateLimit({
     legacyHeaders: false
 });
 
-app.use(generalLimiter);
-
-// Serve Static Files (Frontend)
+// Serve Static Files (Frontend). Mounted before the general limiter so normal
+// browsing (pages, CSS, JS, images) never counts against the API budget.
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/images', express.static(path.join(__dirname, 'public/images')));
 
@@ -101,6 +105,8 @@ app.use('/images', express.static(path.join(__dirname, 'public/images')));
 app.get('/', (req, res) => {
     res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
+
+app.use(generalLimiter);
 
 // External service stub mode for safe local testing (never sends real email or calls Google Calendar)
 const STUB_MODE = process.env.STUB_EXTERNAL_SERVICES === 'true';
@@ -230,7 +236,7 @@ const renderAdminPage = (title, bodyHtml) => `<!DOCTYPE html>
 </html>`;
 
 // --- Route to Add an Event (Now as a Request) ---
-app.post('/add-event', formLimiter, async (req, res) => {
+app.post('/add-event', bookingLimiter, async (req, res) => {
     try {
         if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
             return res.status(400).json({ error: 'Invalid request payload.' });
@@ -620,7 +626,7 @@ app.get('/get-reviews', (req, res) => {
 });
 
 // Route to Add a Review (validated, bounded, and serialized against race conditions)
-app.post('/add-review', formLimiter, (req, res) => {
+app.post('/add-review', reviewLimiter, (req, res) => {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
         return res.status(400).json({ error: 'Invalid request payload.' });
     }
@@ -660,7 +666,7 @@ app.post('/add-review', formLimiter, (req, res) => {
 });
 
 // Route to Handle Contact Form
-app.post('/contact', formLimiter, async (req, res) => {
+app.post('/contact', contactLimiter, async (req, res) => {
     try {
         if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
             return res.status(400).json({ error: 'Invalid request payload.' });
