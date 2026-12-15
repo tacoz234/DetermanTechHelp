@@ -6,6 +6,8 @@ document.addEventListener('DOMContentLoaded', function () {
     const dateCardsContainer = document.getElementById('date-cards');
     const timeSelection = document.getElementById('time-selection');
     const timeSlotsContainer = document.getElementById('time-slots');
+    const bookingError = document.getElementById('booking-error');
+    const calendarStatus = document.getElementById('calendar-status');
 
     // --- Core Navigation ---
     const showSimpleBtn = document.getElementById('show-simple');
@@ -17,7 +19,7 @@ document.addEventListener('DOMContentLoaded', function () {
         // Recurring unavailable block for Weekdays 8:00 AM - 5:00 PM
         {
             groupId: 'weekdayUnavailable',
-            daysOfWeek: [1, 2, 3, 4, 5], // Monday through Friday
+            daysOfWeek: [1, 2, 3, 4, 5],
             startTime: '08:00:00',
             endTime: '17:00:00',
             display: 'background',
@@ -28,30 +30,44 @@ document.addEventListener('DOMContentLoaded', function () {
     let calendar = null;
     let calendarInitialized = false;
 
+    function showStatusMessage(el, message, isError = true) {
+        if (!el) return;
+        el.textContent = message;
+        el.className = isError ? 'status-box status-box--error' : 'status-box status-box--success';
+        el.hidden = false;
+    }
+
+    function clearStatusMessage(el) {
+        if (!el) return;
+        el.textContent = '';
+        el.hidden = true;
+    }
+
     // Switch between Simple View and Calendar View
     function switchView(toCalendar) {
+        clearStatusMessage(calendarStatus);
         if (toCalendar) {
             showCalendarBtn.classList.add('active');
+            showCalendarBtn.setAttribute('aria-pressed', 'true');
             showSimpleBtn.classList.remove('active');
+            showSimpleBtn.setAttribute('aria-pressed', 'false');
             calendarView.classList.add('active');
             simpleView.classList.remove('active');
 
-            // Render calendar after container becomes visible
             if (!calendarInitialized) {
                 initCalendar();
             } else if (calendar) {
                 calendar.updateSize();
             }
 
-            // Secondary resize trigger to guarantee proper dimension calculations
             setTimeout(() => {
-                if (calendar) {
-                    calendar.updateSize();
-                }
+                if (calendar) calendar.updateSize();
             }, 60);
         } else {
             showSimpleBtn.classList.add('active');
+            showSimpleBtn.setAttribute('aria-pressed', 'true');
             showCalendarBtn.classList.remove('active');
+            showCalendarBtn.setAttribute('aria-pressed', 'false');
             simpleView.classList.add('active');
             calendarView.classList.remove('active');
         }
@@ -64,12 +80,20 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // --- Common Selection Handler ---
     function handleTimeSelection(start, end) {
+        clearStatusMessage(calendarStatus);
+        clearStatusMessage(bookingError);
+
         const options = { hour: 'numeric', minute: 'numeric', hour12: true };
         const startTime = start.toLocaleTimeString('en-US', options);
         const endTime = end.toLocaleTimeString('en-US', options);
-        const selectedDateStr = start.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+        const selectedDateStr = start.toLocaleDateString('en-US', {
+            weekday: 'long',
+            year: 'numeric',
+            month: 'long',
+            day: 'numeric'
+        });
 
-        const timeDisplayString = `Selected Slot: ${selectedDateStr}, ${startTime} - ${endTime}`;
+        const timeDisplayString = `Selected Slot: ${selectedDateStr}, ${startTime} – ${endTime}`;
         const selectedTimeDisplay = document.getElementById('selected-time-display');
         if (selectedTimeDisplay) {
             selectedTimeDisplay.textContent = timeDisplayString;
@@ -77,8 +101,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
         const bookingForm = document.getElementById('booking-form');
         if (bookingForm) {
-            bookingForm.style.display = 'block';
-            bookingForm.scrollIntoView({ behavior: 'smooth' });
+            bookingForm.hidden = false;
+            bookingForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
         const selectedDateInput = document.getElementById('selected-date');
         if (selectedDateInput) {
@@ -89,46 +113,61 @@ document.addEventListener('DOMContentLoaded', function () {
     // --- Simple View (Quick Book) ---
     function generateDates() {
         if (!dateCardsContainer) return;
-        dateCardsContainer.innerHTML = '';
+        dateCardsContainer.textContent = '';
         const today = new Date();
+
         for (let i = 1; i <= 7; i++) {
             const date = new Date(today);
             date.setDate(today.getDate() + i);
-            
-            const card = document.createElement('div');
+
+            const weekdayStr = date.toLocaleDateString('en-US', { weekday: 'short' });
+            const monthDayStr = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+            const fullDateLabel = date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+
+            const card = document.createElement('button');
+            card.type = 'button';
             card.className = 'booking-card';
-            card.innerHTML = `
-                <h3>${date.toLocaleDateString('en-US', { weekday: 'short' })}</h3>
-                <p>${date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</p>
-            `;
-            
+            card.setAttribute('aria-pressed', 'false');
+            card.setAttribute('aria-label', `Select ${fullDateLabel}`);
+
+            const titleSpan = document.createElement('span');
+            titleSpan.className = 'booking-card__title';
+            titleSpan.textContent = weekdayStr;
+
+            const subSpan = document.createElement('span');
+            subSpan.className = 'booking-card__sub';
+            subSpan.textContent = monthDayStr;
+
+            card.append(titleSpan, subSpan);
+
             card.addEventListener('click', () => {
-                document.querySelectorAll('.date-grid .booking-card').forEach(c => c.classList.remove('active'));
+                document.querySelectorAll('.date-grid .booking-card').forEach((c) => {
+                    c.classList.remove('active');
+                    c.setAttribute('aria-pressed', 'false');
+                });
                 card.classList.add('active');
-                
-                // Hide form and clear previous selection when date changes
+                card.setAttribute('aria-pressed', 'true');
+
                 const bookingForm = document.getElementById('booking-form');
-                if (bookingForm) bookingForm.style.display = 'none';
+                if (bookingForm) bookingForm.hidden = true;
                 const selectedTimeDisplay = document.getElementById('selected-time-display');
-                if (selectedTimeDisplay) selectedTimeDisplay.innerHTML = '';
-                
+                if (selectedTimeDisplay) selectedTimeDisplay.textContent = '';
+
                 generateTimeSlots(date);
             });
+
             dateCardsContainer.appendChild(card);
         }
     }
 
     function generateTimeSlots(selectedDate) {
         if (!timeSelection || !timeSlotsContainer) return;
-        timeSelection.style.display = 'block';
-        timeSlotsContainer.innerHTML = '';
-        
-        const day = selectedDate.getDay();
-        const isWeekday = (day >= 1 && day <= 5); // Monday - Friday
+        timeSelection.hidden = false;
+        timeSlotsContainer.textContent = '';
 
-        // Weekdays: 8:00 AM - 5:00 PM are unavailable. Available from 5:00 PM (17:00) to 8:00 PM.
-        // Weekends: Available from 9:00 AM (9:00) to 8:00 PM.
-        const startHour = isWeekday ? 17 : 9; 
+        const day = selectedDate.getDay();
+        const isWeekday = day >= 1 && day <= 5;
+        const startHour = isWeekday ? 17 : 9;
         const endHour = 19; // Last slot starts at 7:00 PM, finishes at 8:00 PM
         let availableCount = 0;
 
@@ -138,37 +177,64 @@ document.addEventListener('DOMContentLoaded', function () {
             const slotEnd = new Date(slotStart);
             slotEnd.setHours(hour + 1, 0, 0, 0);
 
-            // Safeguard: Do not offer slots between 8 AM and 5 PM on weekdays
-            if (isWeekday && (hour >= 8 && hour < 17)) {
-                continue;
-            }
+            if (isWeekday && hour >= 8 && hour < 17) continue;
 
-            const isBusy = calendarEvents.some(event => {
-                if (!event.start || !event.end || event.display === 'background') return false;
-                return (slotStart < new Date(event.end) && slotEnd > new Date(event.start));
+            const isBusy = calendarEvents.some((event) => {
+                if (!event.start || !event.end || event.groupId === 'weekdayUnavailable') return false;
+                return slotStart < new Date(event.end) && slotEnd > new Date(event.start);
             });
 
             if (!isBusy) {
                 availableCount++;
-                const btn = document.createElement('div');
+                const timeLabel = slotStart.toLocaleTimeString('en-US', {
+                    hour: 'numeric',
+                    minute: '2-digit',
+                    hour12: true
+                });
+
+                const btn = document.createElement('button');
+                btn.type = 'button';
                 btn.className = 'booking-card';
-                btn.innerHTML = `<h3>${slotStart.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })}</h3>`;
+                btn.setAttribute('aria-pressed', 'false');
+
+                const titleSpan = document.createElement('span');
+                titleSpan.className = 'booking-card__title';
+                titleSpan.textContent = timeLabel;
+                btn.appendChild(titleSpan);
+
                 btn.addEventListener('click', () => {
-                    document.querySelectorAll('.time-grid .booking-card').forEach(c => c.classList.remove('active'));
+                    document.querySelectorAll('.time-grid .booking-card').forEach((c) => {
+                        c.classList.remove('active');
+                        c.setAttribute('aria-pressed', 'false');
+                    });
                     btn.classList.add('active');
+                    btn.setAttribute('aria-pressed', 'true');
                     handleTimeSelection(slotStart, slotEnd);
                 });
+
                 timeSlotsContainer.appendChild(btn);
             }
         }
 
         if (availableCount === 0) {
-            timeSlotsContainer.innerHTML = `
-                <div style="grid-column: 1 / -1; background: #fff; border: 1.5px solid var(--card-border); border-radius: var(--radius-md); padding: 2rem; text-align: center; color: var(--text-secondary);">
-                    <p style="font-weight: 700; margin-bottom: 0.5rem; color: var(--text-primary);">No open slots remaining for this date.</p>
-                    <p style="font-size: 0.95rem; margin: 0;">Weekdays are available from 5:00 PM – 8:00 PM. Please pick another day or call/text <a href="tel:5712798040" style="color: var(--accent-color); font-weight: 700;">(571) 279-8040</a>.</p>
-                </div>
-            `;
+            const emptyBox = document.createElement('div');
+            emptyBox.className = 'card text-center';
+            emptyBox.style.gridColumn = '1 / -1';
+
+            const p1 = document.createElement('p');
+            const strong = document.createElement('strong');
+            strong.textContent = 'No open slots remaining for this date.';
+            p1.appendChild(strong);
+
+            const p2 = document.createElement('p');
+            p2.append('Weekdays are available from 5:00 PM – 8:00 PM. Please pick another day or call/text ');
+            const telLink = document.createElement('a');
+            telLink.href = 'tel:5712798040';
+            telLink.textContent = '(571) 279-8040';
+            p2.append(telLink, '.');
+
+            emptyBox.append(p1, p2);
+            timeSlotsContainer.appendChild(emptyBox);
         }
 
         timeSelection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -180,7 +246,10 @@ document.addEventListener('DOMContentLoaded', function () {
     function initCalendar() {
         if (!calendarEl || calendarInitialized) return;
         if (typeof FullCalendar === 'undefined') {
-            console.error("FullCalendar library is not available.");
+            showStatusMessage(
+                calendarStatus,
+                'The full calendar view could not load. Please use Quick Book or call (571) 279-8040.'
+            );
             return;
         }
 
@@ -193,16 +262,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 right: isMobile ? 'timeGridDay,listWeek' : 'timeGridWeek,timeGridDay'
             },
             businessHours: [
-                {
-                    daysOfWeek: [1, 2, 3, 4, 5],
-                    startTime: '17:00',
-                    endTime: '20:00'
-                },
-                {
-                    daysOfWeek: [0, 6],
-                    startTime: '09:00',
-                    endTime: '20:00'
-                }
+                { daysOfWeek: [1, 2, 3, 4, 5], startTime: '17:00', endTime: '20:00' },
+                { daysOfWeek: [0, 6], startTime: '09:00', endTime: '20:00' }
             ],
             selectable: true,
             slotMinTime: '08:00:00',
@@ -217,22 +278,23 @@ document.addEventListener('DOMContentLoaded', function () {
                 const start = new Date(info.start);
                 const day = start.getDay();
                 const hour = start.getHours();
-                const isWeekday = (day >= 1 && day <= 5);
+                const isWeekday = day >= 1 && day <= 5;
 
-                // Weekday 8 AM to 5 PM restriction
-                if (isWeekday && (hour >= 8 && hour < 17)) {
-                    alert("❌ Weekdays from 8:00 AM to 5:00 PM are unavailable. Please select after 5:00 PM or a weekend time.");
+                if (isWeekday && hour >= 8 && hour < 17) {
+                    showStatusMessage(
+                        calendarStatus,
+                        'Weekdays from 8:00 AM to 5:00 PM are unavailable. Please choose after 5:00 PM or a weekend time.'
+                    );
                     calendar.unselect();
                     return;
                 }
 
-                // Check busy events
-                const isBusy = calendarEvents.some(event => {
-                    if (!event.start || !event.end || event.display === 'background') return false;
-                    return (info.start < new Date(event.end) && info.end > new Date(event.start));
+                const isBusy = calendarEvents.some((event) => {
+                    if (!event.start || !event.end || event.groupId === 'weekdayUnavailable') return false;
+                    return info.start < new Date(event.end) && info.end > new Date(event.start);
                 });
                 if (isBusy) {
-                    alert("❌ This time slot is unavailable. Please choose another time.");
+                    showStatusMessage(calendarStatus, 'That time slot is already booked. Please choose another open time.');
                     calendar.unselect();
                     return;
                 }
@@ -251,7 +313,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (res.ok) {
                 const busyTimes = await res.json();
                 if (Array.isArray(busyTimes)) {
-                    const mappedEvents = busyTimes.map(slot => {
+                    const mappedEvents = busyTimes.map((slot) => {
                         const start = new Date(slot.start);
                         const end = new Date(slot.end);
                         return {
@@ -264,14 +326,14 @@ document.addEventListener('DOMContentLoaded', function () {
                     });
                     calendarEvents = [...calendarEvents, ...mappedEvents];
                     if (calendar) {
-                        mappedEvents.forEach(e => calendar.addEvent(e));
+                        mappedEvents.forEach((e) => calendar.addEvent(e));
                     }
                 }
             }
         } catch (error) {
-            console.warn("Could not load Google Calendar busy times:", error);
+            console.warn('Could not load Google Calendar busy times:', error);
         } finally {
-            if (loadingOverlay) loadingOverlay.style.display = 'none';
+            if (loadingOverlay) loadingOverlay.hidden = true;
         }
     }
 
@@ -281,18 +343,20 @@ document.addEventListener('DOMContentLoaded', function () {
     if (appointmentForm) {
         appointmentForm.addEventListener('submit', async function (e) {
             e.preventDefault();
+            clearStatusMessage(bookingError);
+
             const submitBtn = appointmentForm.querySelector('button[type="submit"]');
-            const originalBtnText = submitBtn.innerText;
+            const originalBtnText = submitBtn.textContent;
             submitBtn.disabled = true;
-            submitBtn.innerText = "Submitting Request...";
+            submitBtn.textContent = 'Submitting Request...';
 
             const formData = {
-                name: document.getElementById('name').value,
-                email: document.getElementById('email').value,
+                name: document.getElementById('name').value.trim(),
+                email: document.getElementById('email').value.trim(),
                 date: document.getElementById('selected-date').value,
                 service: document.getElementById('service').value,
-                notes: document.getElementById('questions').value,
-                location: document.getElementById('location').value,
+                notes: document.getElementById('questions').value.trim(),
+                location: document.getElementById('location').value.trim()
             };
 
             try {
@@ -305,7 +369,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         date: formData.date,
                         problem: formData.notes || formData.service,
                         location: formData.location
-                    })                    
+                    })
                 });
 
                 if (!response.ok) {
@@ -364,16 +428,19 @@ document.addEventListener('DOMContentLoaded', function () {
                     card.appendChild(urgent);
 
                     confirmationDiv.appendChild(card);
-                    confirmationDiv.style.display = 'block';
+                    confirmationDiv.hidden = false;
                     const bookingForm = document.getElementById('booking-form');
-                    if (bookingForm) bookingForm.style.display = 'none';
-                    confirmationDiv.scrollIntoView({ behavior: 'smooth' });
+                    if (bookingForm) bookingForm.hidden = true;
+                    confirmationDiv.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }
             } catch (err) {
-                console.error("Submission failed:", err);
-                alert(`There was an issue submitting your appointment request: ${err.message || 'Please try again'}.\n\nYou can also contact Cole directly at (571) 279-8040 or determantechhelp@gmail.com.`);
+                console.error('Submission failed:', err);
+                showStatusMessage(
+                    bookingError,
+                    `Could not submit your request: ${err.message || 'Please try again.'} You can also call or text Cole directly at (571) 279-8040.`
+                );
                 submitBtn.disabled = false;
-                submitBtn.innerText = originalBtnText;
+                submitBtn.textContent = originalBtnText;
             }
         });
     }
@@ -386,28 +453,50 @@ document.addEventListener('DOMContentLoaded', function () {
         locationInput.addEventListener('input', () => {
             clearTimeout(timeout);
             const query = locationInput.value.trim();
-            if (query.length < 3) { resultsContainer.style.display = 'none'; return; }
+            if (query.length < 3) {
+                resultsContainer.style.display = 'none';
+                return;
+            }
             timeout = setTimeout(async () => {
                 try {
-                    const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&lat=38.85&lon=-77.16&limit=5`);
+                    const res = await fetch(
+                        `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&lat=38.85&lon=-77.16&limit=5`
+                    );
                     const data = await res.json();
-                    resultsContainer.innerHTML = '';
-                    data.features.forEach(feature => {
-                        const props = feature.properties;
+                    resultsContainer.textContent = '';
+                    let count = 0;
+                    (data.features || []).forEach((feature) => {
+                        const props = feature.properties || {};
                         if (props.country !== 'United States' && props.countrycode !== 'US') return;
-                        const fullAddress = [([props.housenumber, props.street || props.name].filter(Boolean).join(' ')), ([props.city || props.town, props.state].filter(Boolean).join(', '))].filter(Boolean).join(', ');
-                        const div = document.createElement('div');
-                        div.className = 'result-item';
-                        div.innerText = fullAddress;
-                        div.addEventListener('click', () => { locationInput.value = fullAddress; resultsContainer.style.display = 'none'; });
-                        resultsContainer.appendChild(div);
+                        const fullAddress = [
+                            [props.housenumber, props.street || props.name].filter(Boolean).join(' '),
+                            [props.city || props.town, props.state].filter(Boolean).join(', ')
+                        ]
+                            .filter(Boolean)
+                            .join(', ');
+                        if (!fullAddress) return;
+                        count++;
+                        const btn = document.createElement('button');
+                        btn.type = 'button';
+                        btn.className = 'result-item';
+                        btn.textContent = fullAddress;
+                        btn.addEventListener('click', () => {
+                            locationInput.value = fullAddress;
+                            resultsContainer.style.display = 'none';
+                            locationInput.focus();
+                        });
+                        resultsContainer.appendChild(btn);
                     });
-                    resultsContainer.style.display = data.features.length ? 'block' : 'none';
-                } catch (err) { console.error('Autocomplete error:', err); }
+                    resultsContainer.style.display = count ? 'block' : 'none';
+                } catch (err) {
+                    console.error('Autocomplete error:', err);
+                }
             }, 300);
         });
         document.addEventListener('click', (e) => {
-            if (!locationInput.contains(e.target) && !resultsContainer.contains(e.target)) resultsContainer.style.display = 'none';
+            if (!locationInput.contains(e.target) && !resultsContainer.contains(e.target)) {
+                resultsContainer.style.display = 'none';
+            }
         });
     }
 });

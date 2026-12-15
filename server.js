@@ -24,17 +24,14 @@ app.use(
                 defaultSrc: ["'self'"],
                 scriptSrc: [
                     "'self'",
-                    "'unsafe-inline'",
-                    "https://cdn.tailwindcss.com",
                     "https://cdn.jsdelivr.net"
                 ],
                 styleSrc: [
                     "'self'",
                     "'unsafe-inline'",
-                    "https://fonts.googleapis.com",
-                    "https://cdn.jsdelivr.net"
+                    "https://fonts.googleapis.com"
                 ],
-                fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
+                fontSrc: ["'self'", "https://fonts.gstatic.com"],
                 imgSrc: ["'self'", "data:"],
                 connectSrc: ["'self'", "https://photon.komoot.io"],
                 objectSrc: ["'none'"],
