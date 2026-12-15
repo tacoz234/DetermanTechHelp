@@ -72,7 +72,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const timeDisplayString = `Selected Slot: ${selectedDateStr}, ${startTime} - ${endTime}`;
         const selectedTimeDisplay = document.getElementById('selected-time-display');
         if (selectedTimeDisplay) {
-            selectedTimeDisplay.innerHTML = timeDisplayString;
+            selectedTimeDisplay.textContent = timeDisplayString;
         }
 
         const bookingForm = document.getElementById('booking-form');
@@ -316,24 +316,54 @@ document.addEventListener('DOMContentLoaded', function () {
                 const confirmationDiv = document.getElementById('confirmation-message');
                 if (confirmationDiv) {
                     const startDate = new Date(formData.date);
-                    confirmationDiv.innerHTML = `
-                        <div style="background: var(--success-light); border: 1.5px solid var(--success-border); border-radius: var(--radius-md); padding: 2.25rem 2rem; color: var(--text-primary); text-align: left; box-shadow: var(--shadow-md);">
-                            <h3 style="color: var(--success-color); margin-bottom: 0.75rem; font-size: 1.4rem;">
-                                ✅ Request Submitted Successfully!
-                            </h3>
-                            <p style="font-size: 1.15rem; margin-bottom: 1rem; color: var(--text-primary);">
-                                Hi <strong>${formData.name}</strong>, your appointment request for <strong>${startDate.toLocaleString('en-US', { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</strong> has been received.
-                            </p>
-                            <div style="background: #fffbeb; border: 1.5px solid #fde68a; border-radius: var(--radius-sm); padding: 1rem 1.25rem; margin-bottom: 1.25rem; color: #92400e; font-weight: 700; font-size: 1rem;">
-                                ⚠️ Important: This is an appointment request, not a confirmed booking yet.
-                            </div>
-                            <p style="color: var(--text-secondary); margin-bottom: 1rem;">
-                                Cole will review your details and send a confirmation email to <strong>${formData.email}</strong> shortly.
-                            </p>
-                            <p style="color: var(--text-secondary); margin: 0; font-size: 1rem;">
-                                If you need urgent assistance, feel free to call or text <strong>(571) 279-8040</strong> directly.
-                            </p>
-                        </div>`;
+                    const formattedStart = startDate.toLocaleString('en-US', {
+                        weekday: 'long',
+                        month: 'long',
+                        day: 'numeric',
+                        hour: 'numeric',
+                        minute: '2-digit'
+                    });
+
+                    confirmationDiv.textContent = '';
+
+                    const card = document.createElement('div');
+                    card.className = 'confirmation-card';
+
+                    const heading = document.createElement('h3');
+                    heading.textContent = 'Request Submitted Successfully!';
+                    card.appendChild(heading);
+
+                    const intro = document.createElement('p');
+                    intro.append('Hi ');
+                    const strongName = document.createElement('strong');
+                    strongName.textContent = formData.name;
+                    intro.append(strongName, ', your appointment request for ');
+                    const strongDate = document.createElement('strong');
+                    strongDate.textContent = formattedStart;
+                    intro.append(strongDate, ' has been received.');
+                    card.appendChild(intro);
+
+                    const notice = document.createElement('div');
+                    notice.className = 'confirmation-notice';
+                    notice.textContent = 'Important: This is an appointment request, not a confirmed booking yet.';
+                    card.appendChild(notice);
+
+                    const followUp = document.createElement('p');
+                    followUp.append('Cole will review your details and send a confirmation email to ');
+                    const strongEmail = document.createElement('strong');
+                    strongEmail.textContent = formData.email;
+                    followUp.append(strongEmail, ' shortly.');
+                    card.appendChild(followUp);
+
+                    const urgent = document.createElement('p');
+                    urgent.append('If you need urgent assistance, feel free to call or text ');
+                    const phoneLink = document.createElement('a');
+                    phoneLink.href = 'tel:5712798040';
+                    phoneLink.textContent = '(571) 279-8040';
+                    urgent.append(phoneLink, ' directly.');
+                    card.appendChild(urgent);
+
+                    confirmationDiv.appendChild(card);
                     confirmationDiv.style.display = 'block';
                     const bookingForm = document.getElementById('booking-form');
                     if (bookingForm) bookingForm.style.display = 'none';

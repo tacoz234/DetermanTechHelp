@@ -1,150 +1,330 @@
 // server.js
 require('dotenv').config();
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
-const path = require('path');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 const { google } = require('googleapis');
 const nodemailer = require('nodemailer');
 
 const app = express();
-app.use(express.json());
+
+// Trust the single local Caddy reverse proxy so req.ip reflects the real client IP
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+// Security headers applied to ALL routes (including static HTML/JS/CSS)
+app.use(
+    helmet({
+        contentSecurityPolicy: {
+            directives: {
+                defaultSrc: ["'self'"],
+                scriptSrc: [
+                    "'self'",
+                    "'unsafe-inline'",
+                    "https://cdn.tailwindcss.com",
+                    "https://cdn.jsdelivr.net"
+                ],
+                styleSrc: [
+                    "'self'",
+                    "'unsafe-inline'",
+                    "https://fonts.googleapis.com",
+                    "https://cdn.jsdelivr.net"
+                ],
+                fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
+                imgSrc: ["'self'", "data:"],
+                connectSrc: ["'self'", "https://photon.komoot.io"],
+                objectSrc: ["'none'"],
+                baseUri: ["'self'"],
+                formAction: ["'self'"],
+                frameAncestors: ["'none'"]
+            }
+        }
+    })
+);
+
+// Explicit small body size limits to prevent oversize payload abuse
+app.use(express.json({ limit: '16kb' }));
+app.use(express.urlencoded({ extended: false, limit: '16kb' }));
+
 const corsOptions = {
-    origin: 'https://determantechhelp.com', // only allow your frontend
+    origin: ['https://determantechhelp.com', 'https://www.determantechhelp.com'],
     methods: ['GET', 'POST'],
     allowedHeaders: ['Content-Type']
-  };
-  app.use(cors(corsOptions));
-  
+};
+app.use(cors(corsOptions));
 
-// ✅ Serve Static Files (Frontend)
+// Log method and path only (never log query strings containing tokens or request bodies containing PII)
 app.use((req, res, next) => {
-    console.log(`Request received: ${req.url}`);
+    console.log(`Request received: ${req.method} ${req.path}`);
     next();
 });
 
-app.use(express.static(path.join(__dirname, 'public')));
-
-app.use('/images', express.static(path.join(__dirname, 'public/images')));
-
-const rateLimit = require('express-rate-limit');
-
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 min window
-  max: 50, // limit each IP to 50 requests per window
+// Rate limiters
+const generalLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 min window
+    max: 100, // 100 requests per IP per 15 min for general browsing/assets
+    standardHeaders: true,
+    legacyHeaders: false
 });
 
-app.use(limiter); // apply globally
+const formLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5, // Strict limit on email/booking/review POST endpoints
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many submissions from this address. Please wait 15 minutes or call (571) 279-8040.' }
+});
 
-const helmet = require('helmet');
-app.use(
-  helmet({
-    contentSecurityPolicy: {
-      directives: {
-        defaultSrc: ["'self'"],
-        scriptSrc: [
-          "'self'",
-          "'unsafe-inline'",
-          "https://cdn.tailwindcss.com",
-          "https://cdn.jsdelivr.net",
-          "https://maps.googleapis.com"
-        ],
-        styleSrc: [
-          "'self'",
-          "'unsafe-inline'",
-          "https://fonts.googleapis.com",
-          "https://cdn.jsdelivr.net"
-        ],
-        fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
-        imgSrc: ["'self'", "data:", "https:", "http:"],
-        connectSrc: ["'self'", "https://maps.googleapis.com"]
-      }
-    }
-  })
-);
+const busyTimesLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many calendar requests. Please try again shortly.' }
+});
 
+const adminLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false
+});
 
+app.use(generalLimiter);
 
-// ✅ Handle Homepage Route
+// Serve Static Files (Frontend)
+app.use(express.static(path.join(__dirname, 'public')));
+app.use('/images', express.static(path.join(__dirname, 'public/images')));
+
+// Handle Homepage Route
 app.get('/', (req, res) => {
     res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// ✅ Google OAuth Setup
+// External service stub mode for safe local testing (never sends real email or calls Google Calendar)
+const STUB_MODE = process.env.STUB_EXTERNAL_SERVICES === 'true';
+
+// Google OAuth Setup
 const { OAuth2 } = google.auth;
 const oauth2Client = new OAuth2(
     process.env.CLIENT_ID,
     process.env.CLIENT_SECRET,
     process.env.REDIRECT_URI
 );
-oauth2Client.setCredentials({ refresh_token: process.env.REFRESH_TOKEN });
+if (process.env.REFRESH_TOKEN) {
+    oauth2Client.setCredentials({ refresh_token: process.env.REFRESH_TOKEN });
+}
 const calendar = google.calendar({ version: 'v3', auth: oauth2Client });
 
-// ✅ Nodemailer Setup
-const transporter = nodemailer.createTransport({
-    service: 'gmail',
-    auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_PASS
-    }
-});
+// Nodemailer Setup
+const transporter = STUB_MODE
+    ? nodemailer.createTransport({ jsonTransport: true })
+    : nodemailer.createTransport({
+          service: 'gmail',
+          auth: {
+              user: process.env.EMAIL_USER,
+              pass: process.env.EMAIL_PASS
+          }
+      });
+
+// --- Validation & Security Helpers ---
 
 // Accept only a single plain address (user@domain.tld). Rejects arrays/objects,
-// display names, comments, quotes, angle brackets and list separators before
+// display names, comments, quotes, angle brackets, CRLF, and list separators before
 // anything reaches nodemailer's address parser.
 const isValidEmail = (value) =>
     typeof value === 'string' &&
     value.length <= 254 &&
+    !/[\r\n\0]/.test(value) &&
     /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/.test(value);
 
-// ✅ Route to Add an Event (Now as a Request)
-app.post('/add-event', async (req, res) => {
+const hasControlOrNewline = (value) => /[\r\n\0\x00-\x1F\x7F]/.test(value);
+const hasDisallowedMultilineControl = (value) => /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(value);
+
+const validateSingleLineString = (value, { required = true, maxLength = 200, fieldName = 'Field' } = {}) => {
+    if (value === undefined || value === null || value === '') {
+        if (!required) return { ok: true, value: '' };
+        return { ok: false, error: `${fieldName} is required.` };
+    }
+    if (typeof value !== 'string') {
+        return { ok: false, error: `${fieldName} must be plain text.` };
+    }
+    if (hasControlOrNewline(value)) {
+        return { ok: false, error: `${fieldName} contains invalid characters.` };
+    }
+    const trimmed = value.trim();
+    if (required && !trimmed) {
+        return { ok: false, error: `${fieldName} is required.` };
+    }
+    if (trimmed.length > maxLength) {
+        return { ok: false, error: `${fieldName} must be ${maxLength} characters or fewer.` };
+    }
+    return { ok: true, value: trimmed };
+};
+
+const validateMultiLineString = (value, { required = true, maxLength = 2000, fieldName = 'Field' } = {}) => {
+    if (value === undefined || value === null || value === '') {
+        if (!required) return { ok: true, value: '' };
+        return { ok: false, error: `${fieldName} is required.` };
+    }
+    if (typeof value !== 'string') {
+        return { ok: false, error: `${fieldName} must be plain text.` };
+    }
+    if (hasDisallowedMultilineControl(value)) {
+        return { ok: false, error: `${fieldName} contains invalid control characters.` };
+    }
+    const trimmed = value.trim();
+    if (required && !trimmed) {
+        return { ok: false, error: `${fieldName} is required.` };
+    }
+    if (trimmed.length > maxLength) {
+        return { ok: false, error: `${fieldName} must be ${maxLength} characters or fewer.` };
+    }
+    return { ok: true, value: trimmed };
+};
+
+const escapeHtml = (value) =>
+    String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+const isAdminTokenConfigured = () =>
+    typeof process.env.ADMIN_TOKEN === 'string' && process.env.ADMIN_TOKEN.length >= 16;
+
+const isValidAdminToken = (provided) => {
+    if (!isAdminTokenConfigured() || typeof provided !== 'string') return false;
+    const expectedBuf = Buffer.from(process.env.ADMIN_TOKEN, 'utf8');
+    const providedBuf = Buffer.from(provided, 'utf8');
+    if (expectedBuf.length !== providedBuf.length) return false;
+    return crypto.timingSafeEqual(expectedBuf, providedBuf);
+};
+
+const isValidEventId = (value) =>
+    typeof value === 'string' && /^[A-Za-z0-9_-]{5,128}$/.test(value);
+
+const PENDING_SUMMARY_PREFIX = '[PENDING] Tech Support - ';
+
+const renderAdminPage = (title, bodyHtml) => `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>${escapeHtml(title)} | Determan Tech Help</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 600px; margin: 3rem auto; padding: 1.5rem; color: #0f172a; line-height: 1.6; }
+    .card { border: 1px solid #cbd5e1; border-radius: 12px; padding: 2rem; background: #ffffff; }
+    button { background: #1d4ed8; color: #ffffff; border: none; border-radius: 8px; padding: 0.85rem 1.5rem; font-size: 1rem; font-weight: 600; cursor: pointer; }
+    button.danger { background: #b91c1c; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>${escapeHtml(title)}</h1>
+    ${bodyHtml}
+  </main>
+</body>
+</html>`;
+
+// --- Route to Add an Event (Now as a Request) ---
+app.post('/add-event', formLimiter, async (req, res) => {
     try {
-        console.log("Received appointment request:", req.body);
-        const { name, email, date, problem, location } = req.body;
-        if (!name || !email || !date || !problem || !location) {
-            return res.status(400).json({ error: "Missing required fields." });
+        if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+            return res.status(400).json({ error: 'Invalid request payload.' });
         }
+
+        const nameCheck = validateSingleLineString(req.body.name, { required: true, maxLength: 100, fieldName: 'Name' });
+        if (!nameCheck.ok) return res.status(400).json({ error: nameCheck.error });
+
+        const email = req.body.email;
         if (!isValidEmail(email)) {
-            return res.status(400).json({ error: "Please enter a valid email address." });
+            return res.status(400).json({ error: 'Please enter a valid email address.' });
         }
 
-        // Validate that weekdays from 8 AM to 5 PM are not available
-        try {
-            const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false, weekday: 'short' }).formatToParts(new Date(date));
-            const weekday = parts.find(p => p.type === 'weekday')?.value;
-            const hour = parseInt(parts.find(p => p.type === 'hour')?.value, 10);
-            const isWeekday = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].includes(weekday);
+        const dateCheck = validateSingleLineString(req.body.date, { required: true, maxLength: 64, fieldName: 'Date' });
+        if (!dateCheck.ok) return res.status(400).json({ error: dateCheck.error });
 
-            if (isWeekday && (hour >= 8 && hour < 17)) {
-                return res.status(400).json({ error: "Weekdays from 8:00 AM to 5:00 PM are unavailable. Please choose after 5:00 PM or on weekends." });
-            }
+        const locationCheck = validateSingleLineString(req.body.location, { required: true, maxLength: 200, fieldName: 'Location' });
+        if (!locationCheck.ok) return res.status(400).json({ error: locationCheck.error });
+
+        const problemCheck = validateMultiLineString(req.body.problem, { required: true, maxLength: 2000, fieldName: 'Service/Problem description' });
+        if (!problemCheck.ok) return res.status(400).json({ error: problemCheck.error });
+
+        const name = nameCheck.value;
+        const date = dateCheck.value;
+        const location = locationCheck.value;
+        const problem = problemCheck.value;
+
+        // Strictly validate date value and booking window
+        const parsedDate = new Date(date);
+        if (Number.isNaN(parsedDate.getTime())) {
+            return res.status(400).json({ error: 'Please select a valid appointment date and time.' });
+        }
+        const nowMs = Date.now();
+        const oneDayAgoMs = nowMs - 24 * 60 * 60 * 1000;
+        const oneYearAheadMs = nowMs + 366 * 24 * 60 * 60 * 1000;
+        if (parsedDate.getTime() < oneDayAgoMs || parsedDate.getTime() > oneYearAheadMs) {
+            return res.status(400).json({ error: 'Please choose an appointment date within the next year.' });
+        }
+
+        // Validate that weekdays from 8 AM to 5 PM Eastern are not available (fail closed on error)
+        let weekday;
+        let hour;
+        try {
+            const parts = new Intl.DateTimeFormat('en-US', {
+                timeZone: 'America/New_York',
+                hour: 'numeric',
+                hour12: false,
+                weekday: 'short'
+            }).formatToParts(parsedDate);
+            weekday = parts.find((p) => p.type === 'weekday')?.value;
+            hour = parseInt(parts.find((p) => p.type === 'hour')?.value, 10) % 24;
         } catch (tzErr) {
-            console.warn("Timezone validation error:", tzErr);
+            console.warn('Timezone validation error:', tzErr.message);
+            return res.status(400).json({ error: 'Invalid appointment date or time.' });
+        }
+
+        const isWeekday = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].includes(weekday);
+        if (isWeekday && hour >= 8 && hour < 17) {
+            return res.status(400).json({
+                error: 'Weekdays from 8:00 AM to 5:00 PM are unavailable. Please choose after 5:00 PM or on weekends.'
+            });
         }
 
         // Attempt Google Calendar event creation without letting failure block emails
         let eventId = null;
         let calendarSynced = false;
-        try {
-            const event = {
-                summary: `[PENDING] Tech Support - ${name}`,
-                description: `CUSTOMER_EMAIL: ${email}\nProblem: ${problem}\nLocation: ${location}`,
-                location: location, 
-                start: { dateTime: date, timeZone: 'America/New_York' },
-                end: { dateTime: new Date(new Date(date).getTime() + 60 * 60000), timeZone: 'America/New_York' },
-                reminders: { useDefault: true },
-                colorId: '5' // Yellow/Orange for pending
-            };
+        if (STUB_MODE) {
+            eventId = 'stub_event_12345';
+            calendarSynced = false;
+        } else {
+            try {
+                const event = {
+                    summary: `${PENDING_SUMMARY_PREFIX}${name}`,
+                    description: `CUSTOMER_EMAIL: ${email}\nLocation: ${location}\nProblem: ${problem}`,
+                    location,
+                    start: { dateTime: parsedDate.toISOString(), timeZone: 'America/New_York' },
+                    end: { dateTime: new Date(parsedDate.getTime() + 60 * 60000).toISOString(), timeZone: 'America/New_York' },
+                    reminders: { useDefault: true },
+                    colorId: '5' // Yellow/Orange for pending
+                };
 
-            const calResponse = await calendar.events.insert({ calendarId: 'primary', resource: event });
-            eventId = calResponse.data?.id;
-            calendarSynced = true;
-            console.log('Pending Event Created in Google Calendar:', eventId);
-        } catch (calError) {
-            console.warn('Google Calendar sync skipped/failed (OAuth issue or offline). Proceeding with email notification:', calError.message || calError);
+                const calResponse = await calendar.events.insert({ calendarId: 'primary', resource: event });
+                eventId = calResponse.data?.id || null;
+                calendarSynced = Boolean(eventId);
+                console.log('Pending Event Created in Google Calendar:', eventId);
+            } catch (calError) {
+                console.warn('Google Calendar sync skipped/failed (OAuth issue or offline). Proceeding with email notification:', calError.message || calError);
+            }
         }
 
-        const formattedDate = new Date(date).toLocaleString('en-US', {
+        const formattedDate = parsedDate.toLocaleString('en-US', {
             timeZone: 'America/New_York',
             weekday: 'long',
             year: 'numeric',
@@ -154,31 +334,39 @@ app.post('/add-event', async (req, res) => {
             minute: '2-digit'
         });
 
-        // 📧 1. Send "Request Received" email to Customer
+        const senderEmail = process.env.EMAIL_USER || 'noreply@determantechhelp.com';
+
+        // 1. Send "Request Received" email to Customer
+        // Note: Do not reflect arbitrary attacker-controlled free-text (problem/location) into
+        // the customer auto-reply to prevent phishing-via-autoresponder abuse.
         const customerMailOptions = {
-            from: `"Cole at Determan Tech Help" <${process.env.EMAIL_USER}>`,
+            from: `"Cole at Determan Tech Help" <${senderEmail}>`,
             to: email,
-            replyTo: process.env.EMAIL_USER,
-            subject: `Appointment Request Received - Determan Tech Help`,
-            text: `Hi ${name},\n\nI've received your appointment request for ${formattedDate}.\n\n⚠️ Please note: This is an appointment request, NOT a confirmed booking yet. I will review my schedule and send you a final confirmation shortly.\n\nDetails:\n📍 Location: ${location}\n📝 Service/Problem: ${problem}\n\nIf you need immediate assistance or have questions, reply directly to this email or call/text (571) 279-8040.\n\nBest,\nCole Determan\nDeterman Tech Help\nhttps://determantechhelp.com`
+            replyTo: senderEmail,
+            subject: 'Appointment Request Received - Determan Tech Help',
+            text: `Hi ${name},\n\nI've received your appointment request for ${formattedDate} (Eastern Time).\n\nPlease note: This is an appointment request, NOT a confirmed booking yet. I will review my schedule and send you a final confirmation shortly.\n\nIf you need immediate assistance or have questions, reply directly to this email or call/text (571) 279-8040.\n\nBest,\nCole Determan\nDeterman Tech Help\nhttps://determantechhelp.com`
         };
 
-        // 📧 2. Send "Action Required" notification email to Cole (Owner at determantechhelp@gmail.com)
+        // 2. Send "Action Required" notification email to Cole (Owner)
         let actionLinks = '';
-        if (eventId) {
-            const confirmLink = `https://determantechhelp.com/confirm-appointment?id=${eventId}&token=${process.env.ADMIN_TOKEN || 'secret'}`;
-            const denyLink = `https://determantechhelp.com/deny-appointment?id=${eventId}&token=${process.env.ADMIN_TOKEN || 'secret'}`;
-            actionLinks = `\n\n✅ 1-CLICK CALENDAR CONFIRM: ${confirmLink}\n\n❌ 1-CLICK CALENDAR DENY: ${denyLink}`;
+        if (eventId && isAdminTokenConfigured()) {
+            const encodedId = encodeURIComponent(eventId);
+            const encodedToken = encodeURIComponent(process.env.ADMIN_TOKEN);
+            const confirmLink = `https://determantechhelp.com/confirm-appointment?id=${encodedId}&token=${encodedToken}`;
+            const denyLink = `https://determantechhelp.com/deny-appointment?id=${encodedId}&token=${encodedToken}`;
+            actionLinks = `\n\nREVIEW & CONFIRM: ${confirmLink}\n\nREVIEW & DENY: ${denyLink}`;
+        } else if (eventId) {
+            actionLinks = `\n\nCalendar Note: 1-click admin links disabled because ADMIN_TOKEN is not configured (must be >= 16 characters). Manage directly in Google Calendar.`;
         } else {
-            actionLinks = `\n\n⚠️ Calendar Note: Google Calendar sync was skipped (refresh token expired/disabled). Reply directly to this email to contact ${name}, or add manually to your calendar.`;
+            actionLinks = `\n\nCalendar Note: Google Calendar sync was skipped (refresh token expired/disabled). Reply directly to this email to contact ${name}, or add manually to your calendar.`;
         }
-        
+
         const ownerMailOptions = {
-            from: `"Determan Tech Help Notifications" <${process.env.EMAIL_USER}>`,
-            to: process.env.EMAIL_USER,
-            replyTo: email, // Directly reply to customer from Gmail
-            subject: `🚨 NEW APPOINTMENT REQUEST: ${name} (${formattedDate})`,
-            text: `New appointment request received from website:\n\n👤 Name: ${name}\n✉️ Email: ${email}\n📅 Requested Time: ${formattedDate}\n📍 Location: ${location}\n📝 Service/Problem: ${problem}${actionLinks}`
+            from: `"Determan Tech Help Notifications" <${senderEmail}>`,
+            to: senderEmail,
+            replyTo: email,
+            subject: `NEW APPOINTMENT REQUEST: ${name} (${formattedDate})`,
+            text: `New appointment request received from website:\n\nName: ${name}\nEmail: ${email}\nRequested Time: ${formattedDate}\nLocation: ${location}\nService/Problem: ${problem}${actionLinks}`
         };
 
         const emailResults = await Promise.allSettled([
@@ -187,15 +375,15 @@ app.post('/add-event', async (req, res) => {
         ]);
 
         if (emailResults[0].status === 'fulfilled') {
-            console.log('Customer notification email sent successfully:', emailResults[0].value?.messageId);
+            console.log('Customer notification email sent successfully.');
         } else {
-            console.error('Failed to send customer notification email:', emailResults[0].reason);
+            console.error('Failed to send customer notification email:', emailResults[0].reason?.message || emailResults[0].reason);
         }
 
         if (emailResults[1].status === 'fulfilled') {
-            console.log('Owner notification email sent successfully:', emailResults[1].value?.messageId);
+            console.log('Owner notification email sent successfully.');
         } else {
-            console.error('Failed to send owner notification email:', emailResults[1].reason);
+            console.error('Failed to send owner notification email:', emailResults[1].reason?.message || emailResults[1].reason);
         }
 
         res.json({
@@ -203,90 +391,190 @@ app.post('/add-event', async (req, res) => {
             eventId: eventId || null,
             calendarSynced
         });
-
     } catch (error) {
         console.error('Error adding event:', error);
-        res.status(500).json({ error: 'Error submitting request', details: error.message });
+        res.status(500).json({ error: 'Error submitting request. Please try again or call (571) 279-8040.' });
     }
 });
 
-// ✅ Route to Confirm an Appointment
-app.get('/confirm-appointment', async (req, res) => {
-    const { id, token } = req.query;
-    if (token !== (process.env.ADMIN_TOKEN || 'secret')) {
-        return res.status(403).send("Unauthorized");
+// Helper to verify admin request and load a pending appointment
+async function loadPendingAppointment(req, res) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+
+    if (!isAdminTokenConfigured()) {
+        res.status(503).send(renderAdminPage('Not Configured', '<p>Admin appointment links are disabled until a strong ADMIN_TOKEN is configured on the server.</p>'));
+        return null;
     }
 
+    const source = req.method === 'POST' ? req.body : req.query;
+    const id = source?.id;
+    const token = source?.token;
+
+    if (!isValidAdminToken(token)) {
+        res.status(403).send(renderAdminPage('Unauthorized', '<p>Invalid or missing authorization token.</p>'));
+        return null;
+    }
+
+    if (!isValidEventId(id)) {
+        res.status(400).send(renderAdminPage('Invalid Request', '<p>Invalid appointment identifier.</p>'));
+        return null;
+    }
+
+    if (STUB_MODE) {
+        return {
+            id,
+            token,
+            name: 'Test Customer',
+            customerEmail: 'customer@example.com',
+            startDateTime: new Date().toISOString()
+        };
+    }
+
+    const event = await calendar.events.get({ calendarId: 'primary', eventId: id });
+    const summary = event.data?.summary || '';
+    if (!summary.startsWith(PENDING_SUMMARY_PREFIX)) {
+        res.status(400).send(renderAdminPage('Not a Pending Appointment', '<p>This calendar event is not a pending appointment request.</p>'));
+        return null;
+    }
+
+    const description = event.data?.description || '';
+    const rawEmail = description.match(/^CUSTOMER_EMAIL:\s*([^\r\n]+)/)?.[1]?.trim();
+    const customerEmail = isValidEmail(rawEmail) ? rawEmail : null;
+    const name = summary.slice(PENDING_SUMMARY_PREFIX.length);
+    const startDateTime = event.data?.start?.dateTime || event.data?.start?.date || '';
+
+    return { id, token, name, customerEmail, startDateTime };
+}
+
+// Route to Confirm an Appointment (GET shows confirmation button; POST mutates state)
+app.get('/confirm-appointment', adminLimiter, async (req, res) => {
     try {
-        const event = await calendar.events.get({ calendarId: 'primary', eventId: id });
-        const description = event.data.description;
-        const customerEmail = description.match(/CUSTOMER_EMAIL: (.*)\n/)?.[1];
-        const name = event.data.summary.replace('[PENDING] Tech Support - ', '');
+        const appt = await loadPendingAppointment(req, res);
+        if (!appt) return;
 
-        // Update Calendar Event
-        await calendar.events.patch({
-            calendarId: 'primary',
-            eventId: id,
-            resource: {
-                summary: `CONFIRMED: Tech Support - ${name}`,
-                colorId: '10' // Green for confirmed
-            }
-        });
+        const formattedTime = appt.startDateTime
+            ? new Date(appt.startDateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })
+            : 'Scheduled time';
 
-        // 📧 Send Real Confirmation to Customer
-        if (customerEmail) {
-            const mailOptions = {
-                from: process.env.EMAIL_USER,
-                to: customerEmail,
-                subject: `Confirmed: Your Appointment with Determan Tech Help`,
-                text: `Hi ${name},\n\nGreat news! Your appointment has been CONFIRMED for ${new Date(event.data.start.dateTime).toLocaleString()}.\n\nSee you then!\n\nCole Determan\n(571) 279-8040`
-            };
-            transporter.sendMail(mailOptions);
+        res.send(
+            renderAdminPage(
+                'Confirm Appointment Request',
+                `<p>Confirm appointment for <strong>${escapeHtml(appt.name)}</strong> on <strong>${escapeHtml(formattedTime)}</strong>?</p>
+                 <form method="POST" action="/confirm-appointment">
+                   <input type="hidden" name="id" value="${escapeHtml(appt.id)}"/>
+                   <input type="hidden" name="token" value="${escapeHtml(appt.token)}"/>
+                   <button type="submit">Confirm Appointment &amp; Email Customer</button>
+                 </form>`
+            )
+        );
+    } catch (error) {
+        console.error('Confirm view error:', error);
+        res.status(500).send(renderAdminPage('Error', '<p>Error loading appointment details.</p>'));
+    }
+});
+
+app.post('/confirm-appointment', adminLimiter, async (req, res) => {
+    try {
+        const appt = await loadPendingAppointment(req, res);
+        if (!appt) return;
+
+        if (!STUB_MODE) {
+            await calendar.events.patch({
+                calendarId: 'primary',
+                eventId: appt.id,
+                resource: {
+                    summary: `CONFIRMED: Tech Support - ${appt.name}`,
+                    colorId: '10' // Green for confirmed
+                }
+            });
         }
 
-        res.send(`<h1>Appointment Confirmed!</h1><p>Confirmation email sent to ${customerEmail}.</p>`);
-    } catch (error) {
-        console.error("Confirm error:", error);
-        res.status(500).send("Error confirming appointment.");
-    }
-});
+        const formattedTime = appt.startDateTime
+            ? new Date(appt.startDateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })
+            : 'your requested time';
 
-// ✅ Route to Deny an Appointment
-app.get('/deny-appointment', async (req, res) => {
-    const { id, token } = req.query;
-    if (token !== (process.env.ADMIN_TOKEN || 'secret')) {
-        return res.status(403).send("Unauthorized");
-    }
-
-    try {
-        const event = await calendar.events.get({ calendarId: 'primary', eventId: id });
-        const description = event.data.description;
-        const customerEmail = description.match(/CUSTOMER_EMAIL: (.*)\n/)?.[1];
-        const name = event.data.summary.replace('[PENDING] Tech Support - ', '');
-
-        // Delete Event
-        await calendar.events.delete({ calendarId: 'primary', eventId: id });
-
-        // 📧 Send Denial to Customer
-        if (customerEmail) {
+        if (appt.customerEmail) {
+            const senderEmail = process.env.EMAIL_USER || 'noreply@determantechhelp.com';
             const mailOptions = {
-                from: process.env.EMAIL_USER,
-                to: customerEmail,
-                subject: `Update regarding your appointment request`,
-                text: `Hi ${name},\n\nI'm sorry, but I won't be able to make the requested time for your tech support appointment. Please feel free to book another time on the website or reply to this email to find a different slot.\n\nBest,\nCole Determan`
+                from: senderEmail,
+                to: appt.customerEmail,
+                subject: 'Confirmed: Your Appointment with Determan Tech Help',
+                text: `Hi ${appt.name},\n\nGreat news! Your appointment has been CONFIRMED for ${formattedTime}.\n\nSee you then!\n\nCole Determan\n(571) 279-8040`
             };
-            transporter.sendMail(mailOptions);
+            await transporter.sendMail(mailOptions);
         }
 
-        res.send(`<h1>Appointment Denied</h1><p>The event has been removed and the customer notified.</p>`);
+        const emailNote = appt.customerEmail
+            ? `Confirmation email sent to ${escapeHtml(appt.customerEmail)}.`
+            : 'Calendar updated (no valid customer email found on event).';
+
+        res.send(renderAdminPage('Appointment Confirmed!', `<p>${emailNote}</p>`));
     } catch (error) {
-        console.error("Deny error:", error);
-        res.status(500).send("Error denying appointment.");
+        console.error('Confirm error:', error);
+        res.status(500).send(renderAdminPage('Error', '<p>Error confirming appointment.</p>'));
     }
 });
 
-// ✅ Route to Fetch Busy Times
-app.get('/get-busy-times', async (req, res) => {
+// Route to Deny an Appointment (GET shows confirmation button; POST mutates state)
+app.get('/deny-appointment', adminLimiter, async (req, res) => {
+    try {
+        const appt = await loadPendingAppointment(req, res);
+        if (!appt) return;
+
+        const formattedTime = appt.startDateTime
+            ? new Date(appt.startDateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })
+            : 'Scheduled time';
+
+        res.send(
+            renderAdminPage(
+                'Deny Appointment Request',
+                `<p>Deny and remove pending appointment for <strong>${escapeHtml(appt.name)}</strong> on <strong>${escapeHtml(formattedTime)}</strong>?</p>
+                 <form method="POST" action="/deny-appointment">
+                   <input type="hidden" name="id" value="${escapeHtml(appt.id)}"/>
+                   <input type="hidden" name="token" value="${escapeHtml(appt.token)}"/>
+                   <button type="submit" class="danger">Deny Appointment &amp; Notify Customer</button>
+                 </form>`
+            )
+        );
+    } catch (error) {
+        console.error('Deny view error:', error);
+        res.status(500).send(renderAdminPage('Error', '<p>Error loading appointment details.</p>'));
+    }
+});
+
+app.post('/deny-appointment', adminLimiter, async (req, res) => {
+    try {
+        const appt = await loadPendingAppointment(req, res);
+        if (!appt) return;
+
+        if (!STUB_MODE) {
+            await calendar.events.delete({ calendarId: 'primary', eventId: appt.id });
+        }
+
+        if (appt.customerEmail) {
+            const senderEmail = process.env.EMAIL_USER || 'noreply@determantechhelp.com';
+            const mailOptions = {
+                from: senderEmail,
+                to: appt.customerEmail,
+                subject: 'Update regarding your appointment request',
+                text: `Hi ${appt.name},\n\nI'm sorry, but I won't be able to make the requested time for your tech support appointment. Please feel free to book another time on the website or reply to this email to find a different slot.\n\nBest,\nCole Determan`
+            };
+            await transporter.sendMail(mailOptions);
+        }
+
+        res.send(renderAdminPage('Appointment Denied', '<p>The event has been removed and the customer notified.</p>'));
+    } catch (error) {
+        console.error('Deny error:', error);
+        res.status(500).send(renderAdminPage('Error', '<p>Error denying appointment.</p>'));
+    }
+});
+
+// Route to Fetch Busy Times
+app.get('/get-busy-times', busyTimesLimiter, async (req, res) => {
+    if (STUB_MODE) {
+        return res.json([]);
+    }
     try {
         const events = await calendar.events.list({
             calendarId: 'primary',
@@ -296,7 +584,7 @@ app.get('/get-busy-times', async (req, res) => {
             orderBy: 'startTime'
         });
 
-        const busyTimes = (events.data.items || []).map(event => ({
+        const busyTimes = (events.data.items || []).map((event) => ({
             title: 'Busy',
             start: event.start.dateTime || event.start.date,
             end: event.end.dateTime || event.end.date,
@@ -312,90 +600,119 @@ app.get('/get-busy-times', async (req, res) => {
     }
 });
 
-const fs = require('fs');
+const REVIEWS_FILE = process.env.REVIEWS_FILE || path.join(__dirname, 'reviews.json');
+const PUBLIC_REVIEWS_FILE = process.env.REVIEWS_FILE ? null : path.join(__dirname, 'public', 'reviews.json');
+const MAX_REVIEWS = 500;
+let reviewWriteQueue = Promise.resolve();
 
-const REVIEWS_FILE = path.join(__dirname, 'reviews.json');
-
-// ✅ Route to Fetch Reviews
+// Route to Fetch Reviews
 app.get('/get-reviews', (req, res) => {
     fs.readFile(REVIEWS_FILE, 'utf8', (err, data) => {
         if (err) {
             console.error('Error reading reviews:', err);
             return res.status(500).json({ error: 'Failed to load reviews' });
         }
-        res.json(JSON.parse(data));
+        try {
+            const parsed = JSON.parse(data);
+            return res.json(Array.isArray(parsed) ? parsed : []);
+        } catch (parseErr) {
+            console.error('Error parsing reviews JSON:', parseErr);
+            return res.status(500).json({ error: 'Failed to load reviews' });
+        }
     });
 });
 
-// ✅ Route to Add a Review
-app.post('/add-review', (req, res) => {
-    const { name, text } = req.body;
-    if (!name || !text) {
-        return res.status(400).json({ error: "Missing name or review text" });
+// Route to Add a Review (validated, bounded, and serialized against race conditions)
+app.post('/add-review', formLimiter, (req, res) => {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        return res.status(400).json({ error: 'Invalid request payload.' });
     }
 
-    fs.readFile(REVIEWS_FILE, 'utf8', (err, data) => {
-        if (err) return res.status(500).json({ error: 'Failed to read file' });
+    const nameCheck = validateSingleLineString(req.body.name, { required: true, maxLength: 80, fieldName: 'Name' });
+    if (!nameCheck.ok) return res.status(400).json({ error: nameCheck.error });
 
-        const reviews = JSON.parse(data);
-        const newReview = { name, text };
-        reviews.push(newReview);
+    const textCheck = validateMultiLineString(req.body.text, { required: true, maxLength: 1000, fieldName: 'Review text' });
+    if (!textCheck.ok) return res.status(400).json({ error: textCheck.error });
 
-        fs.writeFile(REVIEWS_FILE, JSON.stringify(reviews, null, 2), (err) => {
-            if (err) return res.status(500).json({ error: 'Failed to save review' });
+    const newReview = { name: nameCheck.value, text: textCheck.value };
 
-            const publicReviewsFile = path.join(__dirname, 'public', 'reviews.json');
-            fs.writeFile(publicReviewsFile, JSON.stringify(reviews, null, 2), () => {});
-
-            res.json({ message: "Review added!", review: newReview });
+    reviewWriteQueue = reviewWriteQueue
+        .then(async () => {
+            const raw = await fs.promises.readFile(REVIEWS_FILE, 'utf8');
+            const reviews = JSON.parse(raw);
+            if (!Array.isArray(reviews)) {
+                throw new Error('Reviews store is corrupted');
+            }
+            if (reviews.length >= MAX_REVIEWS) {
+                return res.status(429).json({ error: 'Review storage limit reached. Please contact Cole directly.' });
+            }
+            reviews.push(newReview);
+            const serialized = JSON.stringify(reviews, null, 2);
+            await fs.promises.writeFile(REVIEWS_FILE, serialized, 'utf8');
+            if (PUBLIC_REVIEWS_FILE) {
+                await fs.promises.writeFile(PUBLIC_REVIEWS_FILE, serialized, 'utf8').catch(() => {});
+            }
+            return res.json({ message: 'Review added!', review: newReview });
+        })
+        .catch((err) => {
+            console.error('Error saving review:', err);
+            if (!res.headersSent) {
+                res.status(500).json({ error: 'Failed to save review' });
+            }
         });
-    });
 });
 
-// ✅ Route to Get Google API Key
-app.get('/get-google-api-key', (req, res) => {
-    const apiKey = process.env.GOOGLE_API_KEY;
-    if (apiKey) {
-        res.json({ apiKey: apiKey });
-    } else {
-        res.status(500).json({ error: 'Google API key not configured on the server.' });
-    }
-});
-
-// ✅ Route to Handle Contact Form
-app.post('/contact', async (req, res) => {
+// Route to Handle Contact Form
+app.post('/contact', formLimiter, async (req, res) => {
     try {
-        const { name, email, subject, message } = req.body;
-        
-        if (!name || !email || !message) {
-            return res.status(400).json({ error: "Missing required fields (name, email, message)." });
-        }
-        if (!isValidEmail(email)) {
-            return res.status(400).json({ error: "Please enter a valid email address." });
+        if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+            return res.status(400).json({ error: 'Invalid request payload.' });
         }
 
+        const nameCheck = validateSingleLineString(req.body.name, { required: true, maxLength: 100, fieldName: 'Name' });
+        if (!nameCheck.ok) return res.status(400).json({ error: nameCheck.error });
+
+        const email = req.body.email;
+        if (!isValidEmail(email)) {
+            return res.status(400).json({ error: 'Please enter a valid email address.' });
+        }
+
+        const subjectCheck = validateSingleLineString(req.body.subject, { required: false, maxLength: 150, fieldName: 'Subject' });
+        if (!subjectCheck.ok) return res.status(400).json({ error: subjectCheck.error });
+
+        const messageCheck = validateMultiLineString(req.body.message, { required: true, maxLength: 2000, fieldName: 'Message' });
+        if (!messageCheck.ok) return res.status(400).json({ error: messageCheck.error });
+
+        const senderEmail = process.env.EMAIL_USER || 'noreply@determantechhelp.com';
         const mailOptions = {
-            from: process.env.EMAIL_USER,
-            to: process.env.EMAIL_USER, // Send to yourself
+            from: senderEmail,
+            to: senderEmail,
             replyTo: email,
-            subject: `New Contact Form Message: ${subject || 'No Subject'}`,
-            text: `Name: ${name}\nEmail: ${email}\n\nMessage:\n${message}`
+            subject: `New Contact Form Message: ${subjectCheck.value || 'No Subject'}`,
+            text: `Name: ${nameCheck.value}\nEmail: ${email}\n\nMessage:\n${messageCheck.value}`
         };
 
-        transporter.sendMail(mailOptions, (error, info) => {
-            if (error) {
-                console.error("Error sending contact email:", error);
-                return res.status(500).json({ error: "Failed to send message." });
-            }
-            console.log("Contact email sent:", info.response);
-            res.json({ message: "Your message has been sent successfully!" });
-        });
-
+        await transporter.sendMail(mailOptions);
+        console.log('Contact email sent successfully.');
+        res.json({ message: 'Your message has been sent successfully!' });
     } catch (error) {
-        console.error("Contact route error:", error);
-        res.status(500).json({ error: "Server error." });
+        console.error('Contact route error:', error);
+        res.status(500).json({ error: 'Failed to send message.' });
     }
 });
 
-// ✅ Start Server
-app.listen(5001, '0.0.0.0', () => console.log('Server running on port 5001'));
+// Global error handler (prevents stack trace and internal path leaks)
+app.use((err, req, res, next) => {
+    if (err?.type === 'entity.too.large') {
+        return res.status(413).json({ error: 'Request payload is too large.' });
+    }
+    if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+        return res.status(400).json({ error: 'Invalid JSON request body.' });
+    }
+    console.error('Unhandled server error:', err);
+    return res.status(500).json({ error: 'Internal server error.' });
+});
+
+// Start Server
+const PORT = Number(process.env.TEST_PORT) || 5001;
+app.listen(PORT, '0.0.0.0', () => console.log(`Server running on port ${PORT}`));
