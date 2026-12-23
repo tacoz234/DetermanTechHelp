@@ -22,10 +22,7 @@ app.use(
         contentSecurityPolicy: {
             directives: {
                 defaultSrc: ["'self'"],
-                scriptSrc: [
-                    "'self'",
-                    "https://cdn.jsdelivr.net"
-                ],
+                scriptSrc: ["'self'"],
                 styleSrc: [
                     "'self'",
                     "'unsafe-inline'",
@@ -79,6 +76,18 @@ const makeFormLimiter = (max) => rateLimit({
 });
 const bookingLimiter = makeFormLimiter(5);
 const contactLimiter = makeFormLimiter(5);
+
+// Bookings send an automatic email to whatever address is typed in, so also cap by
+// recipient. Otherwise rotating IPs could flood a stranger's inbox from our account.
+const bookingRecipientLimiter = rateLimit({
+    windowMs: 24 * 60 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => !isValidEmail(req.body?.email), // rejected by the route's own validation
+    keyGenerator: (req) => `email:${req.body.email.toLowerCase()}`,
+    message: { error: 'Too many requests for this email address today. Please call (571) 279-8040.' }
+});
 const reviewLimiter = makeFormLimiter(3);
 
 const busyTimesLimiter = rateLimit({
@@ -190,6 +199,13 @@ const validateMultiLineString = (value, { required = true, maxLength = 2000, fie
     return { ok: true, value: trimmed };
 };
 
+// The auto-reply goes to an unverified address, so only greet with something that looks
+// like a name. Links, phone numbers, or sentences would turn it into a phishing relay.
+const greetingName = (name) =>
+    name.length <= 40 && /^[\p{L}\p{M}'’ -]+(?:\.(?= |$)[\p{L}\p{M}'’ -]*)*$/u.test(name) && name.split(/\s+/).length <= 4
+        ? name
+        : 'there';
+
 const escapeHtml = (value) =>
     String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -255,7 +271,7 @@ const renderAdminPage = (title, bodyHtml) => `<!DOCTYPE html>
 </html>`;
 
 // --- Route to Add an Event (Now as a Request) ---
-app.post('/add-event', bookingLimiter, async (req, res) => {
+app.post('/add-event', bookingLimiter, bookingRecipientLimiter, async (req, res) => {
     try {
         if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
             return res.status(400).json({ error: 'Invalid request payload.' });
@@ -366,7 +382,7 @@ app.post('/add-event', bookingLimiter, async (req, res) => {
             to: email,
             replyTo: senderEmail,
             subject: 'Appointment Request Received - Determan Tech Help',
-            text: `Hi ${name},\n\nI've received your appointment request for ${formattedDate} (Eastern Time).\n\nPlease note: This is an appointment request, NOT a confirmed booking yet. I will review my schedule and send you a final confirmation shortly.\n\nIf you need immediate assistance or have questions, reply directly to this email or call/text (571) 279-8040.\n\nBest,\nCole Determan\nDeterman Tech Help\nhttps://determantechhelp.com`
+            text: `Hi ${greetingName(name)},\n\nI've received your appointment request for ${formattedDate} (Eastern Time).\n\nPlease note: This is an appointment request, NOT a confirmed booking yet. I will review my schedule and send you a final confirmation shortly.\n\nIf you need immediate assistance or have questions, reply directly to this email or call/text (571) 279-8040.\n\nBest,\nCole Determan\nDeterman Tech Help\nhttps://determantechhelp.com`
         };
 
         // 2. Owner notification. Reply-To is the customer so Cole can answer
@@ -774,4 +790,7 @@ app.use((err, req, res, next) => {
 
 // Start Server
 const PORT = Number(process.env.TEST_PORT) || 5001;
-app.listen(PORT, '0.0.0.0', () => console.log(`Server running on port ${PORT}`));
+// Loopback only: Caddy is the sole way in. If port 5001 were reachable directly, a client
+// could forge X-Forwarded-For and dodge every rate limit.
+const BIND_HOST = process.env.BIND_HOST || '127.0.0.1';
+app.listen(PORT, BIND_HOST, () => console.log(`Server running on ${BIND_HOST}:${PORT}`));
